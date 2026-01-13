@@ -1,0 +1,531 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Calendar Puzzle Solver (A-Puzzle-A-Day)</title>
+  <style>
+    :root{
+      --cell: 48px;
+      --gap: 6px;
+      --border: 2px;
+      --frame: #2a2a2a;
+      --paper: #f4eee5;
+      --hole: #ffffff;
+
+      /* Bold, distinct piece colors */
+      --c0:#ff3b30; /* red */
+      --c1:#ff9500; /* orange */
+      --c2:#ffcc00; /* yellow */
+      --c3:#34c759; /* green */
+      --c4:#00c7be; /* teal */
+      --c5:#007aff; /* blue */
+      --c6:#5856d6; /* indigo */
+      --c7:#af52de; /* purple */
+    }
+
+    body{
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      margin: 18px;
+      color: #111;
+    }
+
+    h2{ margin: 0 0 12px 0; }
+
+    .row{
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    select, button{
+      font-size: 16px;
+      padding: 8px 10px;
+    }
+    button{ cursor: pointer; }
+
+    .status{
+      margin-top: 10px;
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      opacity: .9;
+    }
+
+    .board{
+      margin-top: 14px;
+      display: grid;
+      grid-template-columns: repeat(7, var(--cell));
+      grid-auto-rows: var(--cell);
+      gap: var(--gap);
+      align-items: stretch;
+    }
+
+    .cell{
+      border-radius: 10px;
+      border: var(--border) solid var(--frame);
+      display: grid;
+      place-items: center;
+      user-select: none;
+      position: relative;
+      background: var(--paper);
+      overflow: hidden;
+    }
+
+    .cell.invalid{
+      background: transparent;
+      border-color: transparent;
+    }
+
+    .label{
+      font-size: 13px;
+      opacity: .92;
+    }
+
+    /* Holes (the two visible date cells) */
+    .cell.hole{
+      background: var(--hole);
+      border-style: dashed;
+      border-color: #777;
+    }
+
+    /* Covered squares should NOT show the month/day label */
+    .cell.covered .label{
+      opacity: 0;
+    }
+
+    /* Piece colors: solid fill, no internal text */
+    .p0{ background: var(--c0); }
+    .p1{ background: var(--c1); }
+    .p2{ background: var(--c2); }
+    .p3{ background: var(--c3); }
+    .p4{ background: var(--c4); }
+    .p5{ background: var(--c5); }
+    .p6{ background: var(--c6); }
+    .p7{ background: var(--c7); }
+
+    /* Keep borders readable on bright fills */
+    .cell.covered{
+      border-color: rgba(0,0,0,.45);
+    }
+
+    .hint{
+      margin-top: 10px;
+      font-size: 12px;
+      opacity: .75;
+      max-width: 900px;
+      line-height: 1.35;
+    }
+  </style>
+</head>
+
+<body>
+  <h2>Calendar Puzzle Solver</h2>
+
+  <div class="row">
+    <label>
+      Month:
+      <select id="month"></select>
+    </label>
+
+    <label>
+      Day:
+      <select id="day"></select>
+    </label>
+
+    <button id="solveBtn">Solve</button>
+    <button id="todayBtn" title="Set dropdowns to today (local time)">Today</button>
+  </div>
+
+  <div class="status" id="status"></div>
+  <div class="board" id="board"></div>
+
+  <div class="hint">
+    Notes:
+    <ul>
+      <li>Only the two “holes” (selected month + day) show labels. Covered squares are color-only.</li>
+      <li>If you ever want “real dates only” validation (e.g. no Feb 30), tell me and I’ll add a toggle.</li>
+    </ul>
+  </div>
+
+<script>
+/**
+ * Board model (matches the common A-Puzzle-A-Day layout in your photo)
+ * - 7 columns × 7 rows
+ * - Valid cells:
+ *   - Months: rows 0..1, cols 0..5  (Jan..Jun, Jul..Dec)
+ *   - Days:   rows 2..6, cols 0..6  BUT last row only cols 0..2 used (29,30,31)
+ * - Invalid cells:
+ *   - (0,6) and (1,6)
+ *   - (6,3..6)
+ *
+ * Two holes are the selected month cell + selected day cell.
+ */
+
+// ✅ Corrected pieces (from your confirmation)
+const PIECES = [
+  // 0 — 2×3 rectangle (6)
+  [[0,0],[1,0],[2,0],[0,1],[1,1],[2,1]],
+
+  // 1 — P (5)
+  [[0,0],[1,0],[0,1],[1,1],[0,2]],
+
+  // 2 — L with 3-long top (5)
+  [[0,0],[1,0],[2,0],[0,1],[0,2]],
+
+  // 3 — U (5)
+  [[0,0],[1,0],[2,0],[0,1],[2,1]],
+
+  // 4 — Tall A (5)
+  [[0,0],[0,1],[1,1],[0,2],[0,3]],
+
+  // 5 — Zig (5)
+  [[0,0],[1,0],[1,1],[1,2],[2,2]],
+
+  // 6 — Tall B (5)
+  [[0,0],[0,1],[1,1],[1,2],[1,3]],
+
+  // 7 — Long L (5)
+  [[0,0],[1,0],[0,1],[0,2],[0,3]]
+];
+
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+
+// Board geometry
+const W = 7, H = 7;
+function idx(x,y){ return y*W + x; }
+
+// Validity rules (match the physical board cutout)
+function isValidCell(x,y){
+  if (x < 0 || x >= W || y < 0 || y >= H) return false;
+  if ((y === 0 || y === 1) && x === 6) return false;   // top-right notch
+  if (y === 6 && x >= 3) return false;                  // bottom-right missing block
+  return true;
+}
+function isMonthCell(x,y){ return (y === 0 || y === 1) && x >= 0 && x <= 5; }
+
+// Month/day -> board index
+function monthCellIndex(monthIdx){
+  const row = monthIdx < 6 ? 0 : 1;
+  const col = monthIdx % 6;
+  return idx(col,row);
+}
+function dayCellIndex(day){
+  const d0 = day - 1;
+  const row = 2 + Math.floor(d0 / 7);
+  const col = d0 % 7;
+  return idx(col,row);
+}
+
+// Build usable mask
+let USABLE_MASK = 0n;
+for (let y=0;y<H;y++){
+  for (let x=0;x<W;x++){
+    if (isValidCell(x,y)) USABLE_MASK |= (1n << BigInt(idx(x,y)));
+  }
+}
+
+// --- Orientation generation (rotations + reflections) ---
+function normalizeShape(cells){
+  let minX = Infinity, minY = Infinity;
+  for (const [x,y] of cells){ minX = Math.min(minX,x); minY = Math.min(minY,y); }
+  const norm = cells.map(([x,y]) => [x - minX, y - minY]);
+  norm.sort((a,b)=> (a[1]-b[1]) || (a[0]-b[0]));
+  return norm;
+}
+function rotate90(cells){ return cells.map(([x,y]) => [y, -x]); }   // (x,y)->(y,-x)
+function reflectX(cells){ return cells.map(([x,y]) => [-x, y]); }   // mirror x
+function shapeKey(cells){
+  return normalizeShape(cells).map(([x,y]) => `${x},${y}`).join(";");
+}
+function uniqueOrientations(baseCells){
+  const variants = [];
+  const seen = new Set();
+  let cur = baseCells;
+  for (let r=0;r<4;r++){
+    for (const flip of [false,true]){
+      const v = flip ? reflectX(cur) : cur;
+      const k = shapeKey(v);
+      if (!seen.has(k)){
+        seen.add(k);
+        variants.push(normalizeShape(v));
+      }
+    }
+    cur = rotate90(cur);
+  }
+  return variants;
+}
+
+// --- Placement generation ---
+function placementMasksForOrientation(orientCells){
+  let maxX = 0, maxY = 0;
+  for (const [x,y] of orientCells){ maxX = Math.max(maxX,x); maxY = Math.max(maxY,y); }
+
+  const placements = [];
+  for (let y0=0; y0<=H-1-maxY; y0++){
+    for (let x0=0; x0<=W-1-maxX; x0++){
+      let mask = 0n;
+      let ok = true;
+      for (const [dx,dy] of orientCells){
+        const x = x0+dx, y = y0+dy;
+        if (!isValidCell(x,y)) { ok = false; break; }
+        mask |= (1n << BigInt(idx(x,y)));
+      }
+      if (ok) placements.push(mask);
+    }
+  }
+  return placements;
+}
+
+// Precompute all placements per piece (independent of date holes)
+const placementsByPiece = PIECES.map(pieceCells => {
+  const orients = uniqueOrientations(pieceCells);
+  const all = [];
+  for (const o of orients){
+    for (const m of placementMasksForOrientation(o)) all.push(m);
+  }
+  // dedupe (symmetry can produce same mask)
+  return Array.from(new Set(all.map(m => m.toString()))).map(s => BigInt(s));
+});
+
+// --- Solver ---
+function bitIndexOf(singleBit){
+  // singleBit is power-of-two BigInt; index <= 48 so simple loop is fine.
+  let i = 0;
+  let b = singleBit;
+  while ((b >> 1n) !== 0n){ b >>= 1n; i++; }
+  return i;
+}
+function popcount(x){
+  let c = 0;
+  while (x){ x &= (x - 1n); c++; }
+  return c;
+}
+
+function solveFor(monthIdx, day){
+  const blockedMonth = monthCellIndex(monthIdx);
+  const blockedDay = dayCellIndex(day);
+  const holeMask = (1n << BigInt(blockedMonth)) | (1n << BigInt(blockedDay));
+  const targetMask = USABLE_MASK & ~holeMask;
+
+  // Filter placements that collide with holes
+  const validPlacements = placementsByPiece.map(list => list.filter(m => (m & holeMask) === 0n));
+
+  // Build cover list for each cell: which (piece, placementMask) can cover it
+  const coverLists = new Map(); // cellIdx -> [{p,m}, ...]
+  function addCover(cell, p, m){
+    const arr = coverLists.get(cell) || [];
+    arr.push({p,m});
+    coverLists.set(cell, arr);
+  }
+
+  for (let p=0;p<validPlacements.length;p++){
+    for (const m of validPlacements[p]){
+      if ((m & ~targetMask) !== 0n) continue; // safety
+      let mm = m;
+      while (mm){
+        const lsb = mm & -mm;
+        const i = bitIndexOf(lsb);
+        addCover(i, p, m);
+        mm ^= lsb;
+      }
+    }
+  }
+
+  // Fail fast: any required cell with no covering option
+  for (let i=0;i<W*H;i++){
+    const bit = 1n << BigInt(i);
+    if ((targetMask & bit) !== 0n){
+      const arr = coverLists.get(i);
+      if (!arr || arr.length === 0){
+        return { ok:false, msg:"No solution (some cell cannot be covered with these pieces)." };
+      }
+    }
+  }
+
+  const usedPiece = new Array(PIECES.length).fill(false);
+  const solution = []; // {p,m}
+
+  function pickNextCell(uncoveredMask){
+    let bestCell = -1;
+    let bestCount = Infinity;
+    let mm = uncoveredMask;
+    while (mm){
+      const lsb = mm & -mm;
+      const i = bitIndexOf(lsb);
+
+      // candidates that are unused AND fully inside uncovered
+      const raw = coverLists.get(i) || [];
+      let count = 0;
+      for (const c of raw){
+        if (!usedPiece[c.p] && (c.m & uncoveredMask) === c.m) count++;
+      }
+      if (count < bestCount){
+        bestCount = count;
+        bestCell = i;
+        if (bestCount <= 1) break;
+      }
+      mm ^= lsb;
+    }
+    return { cell: bestCell, count: bestCount };
+  }
+
+  function dfs(uncoveredMask){
+    if (uncoveredMask === 0n) return true;
+
+    const {cell, count} = pickNextCell(uncoveredMask);
+    if (cell < 0 || count === 0) return false;
+
+    const raw = coverLists.get(cell) || [];
+    const candidates = raw.filter(c => !usedPiece[c.p] && (c.m & uncoveredMask) === c.m);
+    candidates.sort((a,b)=> popcount(b.m) - popcount(a.m)); // small heuristic
+
+    for (const {p,m} of candidates){
+      usedPiece[p] = true;
+      solution.push({p,m});
+      if (dfs(uncoveredMask & ~m)) return true;
+      solution.pop();
+      usedPiece[p] = false;
+    }
+    return false;
+  }
+
+  const ok = dfs(targetMask);
+  if (!ok) return { ok:false, msg:"No solution found for that date." };
+
+  return { ok:true, blockedMonth, blockedDay, solution };
+}
+
+// --- UI / Rendering ---
+const elMonth = document.getElementById("month");
+const elDay = document.getElementById("day");
+const elBoard = document.getElementById("board");
+const elStatus = document.getElementById("status");
+document.getElementById("solveBtn").addEventListener("click", runSolve);
+document.getElementById("todayBtn").addEventListener("click", setToday);
+
+function initDropdowns(){
+  MONTHS.forEach((m,i)=>{
+    const opt = document.createElement("option");
+    opt.value = i;
+    opt.textContent = m;
+    elMonth.appendChild(opt);
+  });
+  for (let d=1; d<=31; d++){
+    const opt = document.createElement("option");
+    opt.value = d;
+    opt.textContent = d;
+    elDay.appendChild(opt);
+  }
+  setToday();
+}
+
+function buildBaseBoard(){
+  elBoard.innerHTML = "";
+  for (let y=0;y<H;y++){
+    for (let x=0;x<W;x++){
+      const i = idx(x,y);
+      const div = document.createElement("div");
+      div.className = "cell";
+      div.dataset.idx = String(i);
+
+      if (!isValidCell(x,y)){
+        div.classList.add("invalid");
+        elBoard.appendChild(div);
+        continue;
+      }
+
+      const label = document.createElement("div");
+      label.className = "label";
+
+      if (isMonthCell(x,y)){
+        const mi = (y===0 ? x : 6 + x);
+        label.textContent = MONTHS[mi];
+      } else {
+        // Day labels (rows 2..6, cols 0..6); only 1..31 are valid
+        const dayNum = (y-2)*7 + x + 1;
+        label.textContent = (dayNum >= 1 && dayNum <= 31) ? String(dayNum) : "";
+      }
+
+      div.appendChild(label);
+      elBoard.appendChild(div);
+    }
+  }
+}
+
+function renderSolution(result){
+  buildBaseBoard();
+
+  // Mark holes
+  const holeIdxs = new Set([result.blockedMonth, result.blockedDay]);
+  for (const i of holeIdxs){
+    const cell = elBoard.querySelector(`.cell[data-idx="${i}"]`);
+    if (cell) cell.classList.add("hole");
+  }
+
+  // Color covered cells by piece
+  for (const {p,m} of result.solution){
+    let mm = m;
+    while (mm){
+      const lsb = mm & -mm;
+      const i = bitIndexOf(lsb);
+      const cell = elBoard.querySelector(`.cell[data-idx="${i}"]`);
+      if (cell){
+        cell.classList.add("covered", `p${p}`);
+      }
+      mm ^= lsb;
+    }
+  }
+}
+
+function runSolve(){
+  const monthIdx = Number(elMonth.value);
+  const day = Number(elDay.value);
+
+  const t0 = performance.now();
+  let result;
+  try{
+    result = solveFor(monthIdx, day);
+  } catch (e){
+    elStatus.textContent = "Solver error:\n" + (e?.stack || e);
+    return;
+  }
+  const t1 = performance.now();
+
+  if (!result.ok){
+    elStatus.textContent =
+      `No solution for ${MONTHS[monthIdx]} ${day}\n` +
+      `Reason: ${result.msg}\n` +
+      `Runtime: ${(t1-t0).toFixed(1)} ms`;
+    buildBaseBoard();
+    // mark holes so you can sanity-check selection
+    const bm = monthCellIndex(monthIdx);
+    const bd = dayCellIndex(day);
+    for (const i of [bm, bd]){
+      const cell = elBoard.querySelector(`.cell[data-idx="${i}"]`);
+      if (cell) cell.classList.add("hole");
+    }
+    return;
+  }
+
+  elStatus.textContent =
+    `Solved for ${MONTHS[monthIdx]} ${day}\n` +
+    `Runtime: ${(t1-t0).toFixed(1)} ms`;
+
+  renderSolution(result);
+}
+
+function setToday(){
+  const now = new Date();
+  elMonth.value = now.getMonth();
+  elDay.value = now.getDate();
+  runSolve();
+}
+
+// init
+initDropdowns();
+buildBaseBoard();
+</script>
+</body>
+</html>
